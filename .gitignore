@@ -10,6 +10,7 @@ __pycache__/
 venv/
 backend/db.sqlite3
 backend/staticfiles/
+scripts/
 
 # Node
 frontend/node_modules/

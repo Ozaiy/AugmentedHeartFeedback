@@ -71,3 +71,79 @@ jobs:
         with:
           app-name: ${{ secrets.FRONTEND_APP_NAME }}
           images: ${{ secrets.ACR_LOGIN_SERVER }}/frontend:${{ github.sha }}
+
+  deploy-backend-aks:
+    name: Deploy Backend to AKS
+    runs-on: ubuntu-latest
+    needs: deploy-backend
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Log in to Azure
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Set AKS context
+        uses: azure/aks-set-context@v3
+        with:
+          resource-group: ${{ secrets.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ secrets.AKS_CLUSTER_NAME }}
+
+      - name: Apply namespace
+        run: kubectl apply -f k8s/namespace.yaml
+
+      - name: Create or update backend secret
+        env:
+          DJANGO_SECRET_KEY: ${{ secrets.DJANGO_SECRET_KEY }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          kubectl create secret generic backend-secret \
+            --namespace=feedback-app \
+            --from-literal=secret-key="$DJANGO_SECRET_KEY" \
+            --from-literal=database-url="$DATABASE_URL" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy backend manifests
+        env:
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          envsubst < k8s/backend-deployment.yaml | kubectl apply -f -
+          kubectl apply -f k8s/backend-service.yaml
+
+      - name: Wait for backend rollout
+        run: kubectl rollout status deployment/backend --namespace=feedback-app --timeout=120s
+
+  deploy-frontend-aks:
+    name: Deploy Frontend to AKS
+    runs-on: ubuntu-latest
+    needs: [deploy-frontend, deploy-backend-aks]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Log in to Azure
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Set AKS context
+        uses: azure/aks-set-context@v3
+        with:
+          resource-group: ${{ secrets.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ secrets.AKS_CLUSTER_NAME }}
+
+      - name: Deploy frontend manifests
+        env:
+          ACR_LOGIN_SERVER: ${{ secrets.ACR_LOGIN_SERVER }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          envsubst < k8s/frontend-deployment.yaml | kubectl apply -f -
+          kubectl apply -f k8s/frontend-service.yaml
+
+      - name: Wait for frontend rollout
+        run: kubectl rollout status deployment/frontend --namespace=feedback-app --timeout=120s
